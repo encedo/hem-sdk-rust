@@ -52,7 +52,23 @@ impl Http {
         body: Option<&Value>,
         token: Option<&str>,
     ) -> Result<(u16, Value)> {
+        self.send(method, url, body, token, None).await
+    }
+
+    /// As `request_status`, with a timeout of this request's own (hem-sdk-js
+    /// `timeoutMs`) on top of the client's.
+    pub(crate) async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+        token: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<(u16, Value)> {
         let mut req = self.client.request(method.clone(), url);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
         if let Some(b) = body {
             // A byte body, not .json(): reqwest then always sets Content-Length.
             let bytes = serde_json::to_vec(b)

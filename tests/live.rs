@@ -6,7 +6,7 @@
 //! Without the variables every test returns at once, so `cargo test` stays offline.
 
 use hem_sdk::{
-    jwt_parse, AuthOptions, CreateOptions, Hem, HemOptions, RemoteOptions, SearchOptions, SignOptions, Uv,
+    jwt_parse, AuthOptions, CreateOptions, Hem, HemOptions, RemoteOptions, SearchOptions, SignOptions, Token, Uv,
     VerifyOptions,
 };
 
@@ -74,7 +74,7 @@ async fn ed25519_sign_and_verify() {
         .await
         .unwrap();
     let search = SearchOptions { key_type: Some("ED25519".into()), ..Default::default() };
-    let found = hem.search_keys_all(Some(&tok), TEST_DESCR, search).await.unwrap();
+    let found = hem.search_keys_all(&tok, TEST_DESCR, search).await.unwrap();
     let key = match found.into_iter().next() {
         Some(k) => k,
         None => {
@@ -89,6 +89,8 @@ async fn ed25519_sign_and_verify() {
         .await
         .unwrap();
     let info = hem.get_key_public_info(&use_tok, &key.kid).await.unwrap();
+    // DEV-535: without a token the SDK picks one - the cached keymgmt:use:<kid>.
+    assert_eq!(hem.get_key_public_info(Token::Auto, &key.kid).await.unwrap(), info);
     assert_eq!(info.key_type, "ED25519");
     assert_eq!(info.description.as_deref(), Some(TEST_DESCR));
     let pubkey: [u8; 32] = info.pubkey.expect("public key").try_into().expect("32 bytes");

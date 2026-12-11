@@ -159,7 +159,17 @@ impl SessionKey {
 
     /// Usable for this challenge: the same device boot (`eid`, `spk`), within the TTL.
     pub(crate) fn fits(&self, ch: &Challenge) -> bool {
-        self.eid == ch.eid && self.spk == ch.spk && self.until.map_or(true, |u| Instant::now() < u)
+        self.eid == ch.eid && self.spk == ch.spk && self.alive()
+    }
+
+    /// Within `HemOptions::key_cache_ttl`: known without asking the device.
+    pub(crate) fn alive(&self) -> bool {
+        self.until.map_or(true, |u| Instant::now() < u)
+    }
+
+    /// The device boot it belongs to (DEV-535: another `spk` drops it).
+    pub(crate) fn spk(&self) -> &str {
+        &self.spk
     }
 
     /// The signed `auth` JWT for this challenge.
@@ -299,6 +309,21 @@ impl TokenCache {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// DEV-535: a token the device refused.
+    pub(crate) fn remove(&mut self, token: &str) {
+        self.entries.retain(|e| e.token != token);
+    }
+
+    /// What each cached token holds, oldest first.
+    #[cfg(test)]
+    pub(crate) fn scopes(&self) -> Vec<Vec<String>> {
+        self.entries.iter().map(|e| e.scopes.clone()).collect()
     }
 }
 

@@ -52,4 +52,13 @@ passphrases are the tester's (`config.php`); pass the user one as
 - Binary in / binary out (`&[u8]` / `Vec<u8>`); base64 inside the method.
 - Device limits as named constants with the API reference section they come from.
 - Document the required token scope on every method.
+- A token-protected method takes `token: impl Into<Token<'a>>`, checks its
+  arguments, then `let token = self.auto(token.into(), "<method>", kid).await?`
+  and passes `token.as_deref()` to `self.req` - and the method gets its entry
+  in `REQUIRED_SCOPES` (`src/tokens.rs`), as in hem-sdk-js (DEV-535). Device
+  requests go through `Hem::req` (it renews a picked token on 401).
+- Cover a flow in the mock device (`src/mock.rs`) as hem-sdk-js does in
+  `test/sdk.test.mjs`.
+- A change a consumer has to act on goes in [MIGRATION.md](MIGRATION.md) in
+  the same commit.
 - No `unsafe`.

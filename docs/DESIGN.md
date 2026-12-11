@@ -51,6 +51,20 @@ answers.
    plain `http://` is refused (`plain_http_login`) unless
    `HemOptions::allow_plain_http_login`: there `iss` and the HMAC let an
    observer test password guesses offline. The wire is unchanged.
+9. **The SDK picks the token** (DEV-535, as hem-sdk-js). A token-protected
+   method takes `impl Into<Token>`: `&str` / `&String` (a token, as before),
+   `None` / `Token::Anonymous` (none - hem-sdk-js `null`), `Token::Auto`
+   (hem-sdk-js leaving it out). `Auto` uses any cached token holding a scope
+   of `required_scopes(method, kid)` (hem-sdk-js `REQUIRED_SCOPES`), else
+   obtains the first: the remembered password, else `HemOptions::authorize`
+   (an `Authorize` callback; it gets the `&Hem`, so it can log in there).
+   A token is good for one device boot: before a cached one is used (at most
+   every 10 s) the `spk` of a login challenge is read, and every challenge
+   the SDK fetches is checked the same way - a new `spk` drops every cached
+   token and the remembered password of the old boot. No uptime heuristics
+   (owner, 2026-11-25). A token the SDK picked that the device refuses with
+   401 is renewed once (`Hem::req`); a login challenge refused with 403 (no
+   clock after a boot, until the check-in) goes to the callback too.
 
 ## Technical choices
 
@@ -77,6 +91,8 @@ src/hem.rs      Hem: system + authorisation methods
 src/keys.rs     impl Hem: key management (create, get, list, search), KeyEntry, KeyPage
 src/crypto.rs   impl Hem: cryptography (exdsa sign / verify, ...)
 src/limits.rs   device limits, each with its API reference section
+src/tokens.rs   DEV-535: Token, Authorize, required_scopes (the machinery is in hem.rs)
+src/mock.rs     a mock HEM + broker for the offline tests (cfg(test))
 src/broker.rs   Broker: api.encedo.com
 tests/vectors/  gen.mjs + recorded vectors (from hem-sdk-js)
 tests/*.rs      vector tests (offline), live tests (HEM_URL)
@@ -84,7 +100,9 @@ tests/*.rs      vector tests (offline), live tests (HEM_URL)
 
 ## Testing
 
-- `cargo test` - offline: unit tests and the hem-sdk-js vectors.
+- `cargo test` - offline: unit tests, the hem-sdk-js vectors, and flows
+  against a mock device on 127.0.0.1 (`src/mock.rs`, after hem-sdk-js
+  `test/sdk.test.mjs`; it checks the eJWT HMAC for real).
 - `HEM_URL=... [HEM_PASSWORD=...] cargo test --test live` - against a device.
 - Regenerate vectors after a change in hem-sdk-js auth code:
   `node tests/vectors/gen.mjs > tests/vectors/password_v1.json`, then
@@ -101,6 +119,8 @@ tests/*.rs      vector tests (offline), live tests (HEM_URL)
   `session`, `event_new`, `event_check`, `event_delete`, `wait_event`.
   A pending event is withdrawn on error, timeout or when the caller drops
   the future (no `onPending` / `onEvent` callbacks yet).
+- DEV-535 (2026-12-11): `Token`, `Authorize`, `required_scopes`; the boot
+  check by `spk`; the 401 renewal; 403 on the challenge to the callback.
 - Methods are grouped in `impl Hem` blocks per file, as hem-sdk-js groups
   them; the `*_all` walks return a `Vec` (hem-sdk-js: async generators).
 - Later: `authorize_master` (BIP39), key management, ECDH, cipher, HPKE, PQC,

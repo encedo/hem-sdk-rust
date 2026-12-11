@@ -1,7 +1,8 @@
 //! The device (hem-sdk-js `HEM`).
 
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -12,6 +13,14 @@ use crate::broker::{Broker, DEFAULT_BROKER_URL};
 use crate::error::{HemError, Result};
 use crate::http::Http;
 use crate::limits::{REMOTE_NOTE, TOKEN_CTX};
+use crate::tokens::{required_scopes, Authorize, Token};
+
+/// DEV-535: a token is good for one device boot. Before a cached one is used
+/// the boot is checked at most this often: the `spk` of a login challenge
+/// (`GET /api/auth/token`) - a new one is a new boot (hem-sdk-js `BOOT_CHECK_MS`).
+const BOOT_CHECK: Duration = Duration::from_secs(10);
+/// The challenge of that check gives up after this (hem-sdk-js `timeoutMs: 5000`).
+const BOOT_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Options for [`Hem::new`].
 #[derive(Clone, Debug, Default)]
@@ -27,6 +36,11 @@ pub struct HemOptions {
     /// HMAC on the wire let an observer test password guesses offline, so it
     /// is refused (`plain_http_login`) unless this is set.
     pub allow_plain_http_login: bool,
+    /// DEV-535: how a method called with [`Token::Auto`] gets a token when
+    /// none is cached for any scope it accepts and no password is remembered
+    /// for this device boot (or the login challenge is refused with 403).
+    /// `None`: such a call fails with `auth_password_required`.
+    pub authorize: Option<Authorize>,
 }
 
 /// Options for [`Hem::authorize_password`].
@@ -49,6 +63,15 @@ impl Default for AuthOptions {
     }
 }
 
+/// DEV-535: what the SDK knows of the device boot, and the tokens it picked.
+#[derive(Default)]
+struct Boot {
+    seen_at: Option<Instant>,            // the device last showed its boot: a challenge's spk, or a token it issued
+    spk: Option<String>,                 // the spk of the boot the cached tokens belong to (a new one = a reboot)
+    picked: HashMap<String, Vec<Scope>>, // token the SDK picked -> the scopes it was for (a 401 asks again)
+    renewed: HashMap<String, String>,    // token refused with 401 -> its replacement, for the same call's next request
+}
+
 /// One HEM device.
 pub struct Hem {
     base_url: String,
@@ -58,6 +81,8 @@ pub struct Hem {
     keys: Mutex<Option<SessionKey>>, // DEV-532: K_s of this device boot, not the derived key
     key_cache_ttl: Option<Duration>,
     allow_plain_http_login: bool,
+    authorize: Option<Authorize>, // DEV-535
+    boot: Mutex<Boot>,            // DEV-535
 }
 
 impl Hem {
@@ -75,6 +100,8 @@ impl Hem {
             keys: Mutex::new(None),
             key_cache_ttl: opts.key_cache_ttl,
             allow_plain_http_login: opts.allow_plain_http_login,
+            authorize: opts.authorize,
+            boot: Mutex::new(Boot::default()),
         })
     }
 
@@ -83,8 +110,41 @@ impl Hem {
         &self.broker
     }
 
+    /// A device request. DEV-535: a token the SDK picked that the device
+    /// refuses with 401 (it rebooted, or the token ran out on the way) is
+    /// dropped and the request sent once more with a new one; a token the
+    /// caller passed is the caller's to renew.
     pub(crate) async fn req(&self, method: Method, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value> {
-        self.http.request(method, &format!("{}{path}", self.base_url), body, token).await
+        // replaced earlier in the same call
+        let token = token.map(|t| self.boot.lock().unwrap().renewed.get(t).cloned().unwrap_or_else(|| t.to_owned()));
+        let err = match self.send(method.clone(), path, body, token.as_deref(), None).await {
+            Err(e) if e.code == "http_401" => e,
+            r => return r,
+        };
+        let Some(token) = token else { return Err(err) };
+        let picked = self.boot.lock().unwrap().picked.remove(&token);
+        let Some(alternatives) = picked else { return Err(err) };
+        self.tokens.lock().unwrap().remove(&token);
+        let fresh = self.obtain(&alternatives[0]).await?;
+        {
+            let mut boot = self.boot.lock().unwrap();
+            boot.picked.insert(fresh.clone(), alternatives);
+            boot.renewed.insert(token, fresh.clone());
+        }
+        self.send(method, path, body, Some(&fresh), None).await
+    }
+
+    /// A device request as it is: no renewal.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        token: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
+        let url = format!("{}{path}", self.base_url);
+        self.http.send(method, &url, body, token, timeout).await.map(|(_, data)| data)
     }
 
     // -- Caches ---------------------------------------------------------------
@@ -93,11 +153,114 @@ impl Hem {
     pub fn clear_keys(&self) {
         *self.keys.lock().unwrap() = None;
         self.tokens.lock().unwrap().clear();
+        let mut boot = self.boot.lock().unwrap(); // DEV-535
+        boot.picked.clear();
+        boot.renewed.clear();
     }
 
     /// Drop every cached token.
     pub fn clear_cache(&self) {
         self.tokens.lock().unwrap().clear();
+    }
+
+    /// Cache a token the device just issued (hem-sdk-js `#cacheStore`).
+    fn cache_store(&self, scope: &Scope, token: &str, ctx: Option<&str>) {
+        self.tokens.lock().unwrap().store(scope, token, ctx, now_unix());
+        // DEV-535: a token just issued shows the device's current boot
+        self.boot.lock().unwrap().seen_at = Some(Instant::now());
+    }
+
+    // -- Tokens the SDK picks itself (DEV-535) ----------------------------------
+
+    /// The token for `method` (naming `kid`, if any): the caller's
+    /// ([`Token::Bearer`], [`Token::Anonymous`] = none), otherwise a cached
+    /// token holding any scope the call accepts, otherwise one obtained for
+    /// the first of them (hem-sdk-js `#auto`).
+    pub(crate) async fn auto(&self, token: Token<'_>, method: &str, kid: &str) -> Result<Option<String>> {
+        match token {
+            Token::Bearer(t) => return Ok(Some(t.to_owned())),
+            Token::Anonymous => return Ok(None),
+            Token::Auto => {}
+        }
+        let alternatives = required_scopes(method, kid).expect("every method calling auto is in REQUIRED_SCOPES");
+        self.boot_check().await;
+        let now = now_unix();
+        let hit = {
+            let mut cache = self.tokens.lock().unwrap();
+            alternatives.iter().find_map(|s| cache.find(s, None, now))
+        };
+        let token = match hit {
+            Some(t) => t,
+            None => self.obtain(&alternatives[0]).await?,
+        };
+        self.boot.lock().unwrap().picked.insert(token.clone(), alternatives);
+        Ok(Some(token))
+    }
+
+    /// A new token for `scope`: the password remembered for this boot, else
+    /// [`HemOptions::authorize`].
+    async fn obtain(&self, scope: &Scope) -> Result<String> {
+        let err = match self.authorize_password(None, scope.clone(), AuthOptions::default()).await {
+            Ok(t) => return Ok(t),
+            Err(e) => e,
+        };
+        // 403: the device gives no token now - after a boot its clock is not set
+        // until the check-in (a broker call, so the application's: the callback).
+        let hand_over = err.code == "auth_password_required" || err.code == "http_403";
+        let (true, Some(authorize)) = (hand_over, &self.authorize) else { return Err(err) };
+        let token = authorize.call(self, scope.clone()).await?;
+        if token.is_empty() {
+            return Err(HemError::new(
+                "auth_password_required",
+                format!("No token for {}", scope.values().join(", ")),
+            ));
+        }
+        Ok(token)
+    }
+
+    /// Did the device reboot since the cached tokens were issued? Asks for the
+    /// login challenge (`GET /api/auth/token`, no token, nothing kept on the
+    /// device: its `jti` is an HMAC of the time) when the device has shown
+    /// nothing of its boot for `BOOT_CHECK` and there is something to lose: a
+    /// new `spk` is a new boot, every token of the old one is worthless (owner,
+    /// 2026-11-25). A device that does not answer leaves the cache alone.
+    async fn boot_check(&self) {
+        let tokens = !self.tokens.lock().unwrap().is_empty();
+        let key = self.keys.lock().unwrap().is_some();
+        if !tokens && !key {
+            return;
+        }
+        if self.boot.lock().unwrap().seen_at.is_some_and(|t| t.elapsed() < BOOT_CHECK) {
+            return;
+        }
+        if let Ok(challenge) = self.send(Method::GET, "/api/auth/token", None, None, Some(BOOT_CHECK_TIMEOUT)).await {
+            self.see_spk(challenge.get("spk").and_then(Value::as_str));
+        }
+    }
+
+    /// The device's `spk`, from a login challenge: the X25519 key it makes at
+    /// power-up, so another one than the cached tokens were issued under means
+    /// it rebooted - they and the password remembered for the old boot are dropped.
+    fn see_spk(&self, spk: Option<&str>) {
+        let Some(spk) = spk.filter(|s| !s.is_empty()) else { return };
+        let rebooted = {
+            let mut boot = self.boot.lock().unwrap();
+            boot.seen_at = Some(Instant::now());
+            let rebooted = boot.spk.as_deref().is_some_and(|old| old != spk);
+            if rebooted {
+                boot.picked.clear();
+                boot.renewed.clear();
+            }
+            boot.spk = Some(spk.to_owned());
+            rebooted
+        };
+        if rebooted {
+            self.tokens.lock().unwrap().clear();
+            let mut keys = self.keys.lock().unwrap();
+            if keys.as_ref().is_some_and(|k| k.spk() != spk) {
+                *keys = None;
+            }
+        }
     }
 
     // -- System ---------------------------------------------------------------
@@ -140,9 +303,11 @@ impl Hem {
     /// the per-boot secret `K_s` (DEV-532): only for the same device boot
     /// (`eid`, `spk`) and within `key_cache_ttl`, else it is forgotten and the
     /// call fails with `auth_password_required`. A token already cached for
-    /// the scope and `ctx` is returned without asking the device. Over plain
-    /// `http://` a login fails with `plain_http_login` unless
-    /// `HemOptions::allow_plain_http_login`.
+    /// the scope and `ctx` is returned without asking the device - one of the
+    /// device's current boot (DEV-535: the `spk` of a login challenge, read at
+    /// most every 10 s, tells it; a new one drops the tokens and the password
+    /// remembered for the old boot). Over plain `http://` a login fails with
+    /// `plain_http_login` unless `HemOptions::allow_plain_http_login`.
     pub async fn authorize_password(
         &self,
         password: Option<&str>,
@@ -152,6 +317,7 @@ impl Hem {
         let scope = scope.into();
         scope.check()?;
         check_token_ctx(opts.ctx.as_deref())?;
+        self.boot_check().await; // DEV-535: never a token of the device's previous boot
         if let Some(t) = self.tokens.lock().unwrap().find(&scope, opts.ctx.as_deref(), now_unix()) {
             return Ok(t);
         }
@@ -163,8 +329,20 @@ impl Hem {
             ));
         }
 
-        let challenge: Challenge = serde_json::from_value(self.req(Method::GET, "/api/auth/token", None, None).await?)
+        // DEV-532: without a password only a remembered K_s will do; one that is
+        // gone or out of its key_cache_ttl is known without asking the device.
+        if password.is_none() {
+            let mut remembered = self.keys.lock().unwrap();
+            if !remembered.as_ref().is_some_and(SessionKey::alive) {
+                *remembered = None;
+                return Err(password_required());
+            }
+        }
+
+        let challenge = self.send(Method::GET, "/api/auth/token", None, None, None).await?;
+        let challenge: Challenge = serde_json::from_value(challenge)
             .map_err(|_| HemError::new("bad_response", "auth challenge without eid / spk / jti"))?;
+        self.see_spk(Some(&challenge.spk)); // DEV-535: a new spk drops the tokens of the old boot
         let now = now_unix();
         let ctx = opts.ctx.as_deref();
 
@@ -186,10 +364,7 @@ impl Hem {
                     Some(s) if s.fits(&challenge) => (s.ejwt(&challenge, &scope, opts.exp_seconds, ctx, now)?, None),
                     _ => {
                         *remembered = None; // another boot, another device, or the TTL is over
-                        return Err(HemError::new(
-                            "auth_password_required",
-                            "Password required (no remembered password for this device boot)",
-                        ));
+                        return Err(password_required());
                     }
                 }
             }
@@ -205,13 +380,13 @@ impl Hem {
 
     /// Exchange a signed `auth` JWT for a scoped token and cache it.
     async fn exchange_ejwt(&self, ejwt: &str, scope: &Scope, ctx: Option<&str>) -> Result<String> {
-        let resp = self.req(Method::POST, "/api/auth/token", Some(&json!({ "auth": ejwt })), None).await?;
+        let resp = self.send(Method::POST, "/api/auth/token", Some(&json!({ "auth": ejwt })), None, None).await?;
         let token = resp
             .get("token")
             .and_then(Value::as_str)
             .ok_or_else(|| HemError::new("auth_failed", "No token in auth response"))?
             .to_owned();
-        self.tokens.lock().unwrap().store(scope, &token, ctx, now_unix());
+        self.cache_store(scope, &token, ctx);
         Ok(token)
     }
 
@@ -246,6 +421,7 @@ impl Hem {
                 )));
             }
         }
+        self.boot_check().await; // DEV-535
         if let Some(t) = self.tokens.lock().unwrap().find(&scope, ctx.as_deref(), now_unix()) {
             return Ok(t);
         }
@@ -309,8 +485,25 @@ impl Hem {
             ));
         }
 
-        self.tokens.lock().unwrap().store(&scope, &token, ctx.as_deref(), now_unix());
+        self.cache_store(&scope, &token, ctx.as_deref());
         Ok(token)
+    }
+}
+
+fn password_required() -> HemError {
+    HemError::new("auth_password_required", "Password required (no remembered password for this device boot)")
+}
+
+#[cfg(test)]
+impl Hem {
+    /// As if `BOOT_CHECK` had passed since the device last showed its boot
+    /// (hem-sdk-js tests wait 10.5 s).
+    pub(crate) fn age_boot_check(&self) {
+        self.boot.lock().unwrap().seen_at = None;
+    }
+
+    pub(crate) fn cached_scopes(&self) -> Vec<Vec<String>> {
+        self.tokens.lock().unwrap().scopes()
     }
 }
 
@@ -367,7 +560,7 @@ fn remote_ctx(ctx: Option<&str>, require: Option<Uv>) -> Result<Option<String>> 
 }
 
 /// JavaScript truthiness of a JSON value (`if (result.deny)`).
-fn truthy(v: &Value) -> bool {
+pub(crate) fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -426,8 +619,8 @@ mod tests {
         // Allowed: it gets as far as the network (no device there).
         let opts = HemOptions { allow_plain_http_login: true, ..Default::default() };
         let hem = Hem::new("http://127.0.0.1:9", opts).unwrap();
-        let e = hem.authorize_password(None, "keymgmt:list", AuthOptions::default()).await.unwrap_err();
-        assert_ne!(e.code, "plain_http_login");
+        let e = hem.authorize_password(Some("pw"), "keymgmt:list", AuthOptions::default()).await.unwrap_err();
+        assert_eq!(e.code, "network");
     }
 
     #[tokio::test]

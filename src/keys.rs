@@ -13,6 +13,7 @@ use crate::auth::{from_b64, to_b64};
 use crate::error::{HemError, Result};
 use crate::hem::Hem;
 use crate::limits::{MAX_OFFSET, PAGE_SIZE};
+use crate::tokens::Token;
 
 /// One key as the SDK hands it out, from a list, search, get or create answer.
 /// The device's `type` is the flags and the type joined by commas
@@ -216,14 +217,15 @@ impl Hem {
     /// secret of a symmetric key, never leaves the device.
     ///
     /// Required scope: `keymgmt:gen`
-    pub async fn create_key_pair(
+    pub async fn create_key_pair<'a>(
         &self,
-        token: &str,
+        token: impl Into<Token<'a>>,
         label: &str,
         key_type: &str,
         opts: CreateOptions,
     ) -> Result<KeyEntry> {
         check_mode(key_type, opts.mode.as_deref())?;
+        let token = self.auto(token.into(), "create_key_pair", "").await?;
         let mut body = Map::new();
         body.insert("type".into(), json!(key_type));
         body.insert("label".into(), json!(label));
@@ -236,7 +238,7 @@ impl Hem {
         if opts.return_pubkey {
             body.insert("return_pubkey".into(), json!(true));
         }
-        let v = self.req(Method::POST, "/api/keymgmt/create", Some(&Value::Object(body)), Some(token)).await?;
+        let v = self.req(Method::POST, "/api/keymgmt/create", Some(&Value::Object(body)), token.as_deref()).await?;
         key_entry(&v)
     }
 
@@ -245,9 +247,10 @@ impl Hem {
     /// key, a certificate record its DER, a symmetric key metadata only.
     ///
     /// Required scope: `keymgmt:get`, `keymgmt:gen` or `keymgmt:use:<kid>`
-    pub async fn get_key_public_info(&self, token: &str, kid: &str) -> Result<KeyEntry> {
+    pub async fn get_key_public_info<'a>(&self, token: impl Into<Token<'a>>, kid: &str) -> Result<KeyEntry> {
         check_kid("get_key_public_info", kid)?;
-        let mut v = self.req(Method::GET, &format!("/api/keymgmt/get/{kid}"), None, Some(token)).await?;
+        let token = self.auto(token.into(), "get_key_public_info", kid).await?;
+        let mut v = self.req(Method::GET, &format!("/api/keymgmt/get/{kid}"), None, token.as_deref()).await?;
         if let Value::Object(m) = &mut v {
             m.insert("kid".into(), json!(kid));
         }
@@ -258,10 +261,11 @@ impl Hem {
     /// to the end). At most 15 entries; fewer with public keys.
     ///
     /// Required scope: `keymgmt:list`
-    pub async fn list_keys(&self, token: &str, opts: ListOptions) -> Result<KeyPage> {
+    pub async fn list_keys<'a>(&self, token: impl Into<Token<'a>>, opts: ListOptions) -> Result<KeyPage> {
+        let token = self.auto(token.into(), "list_keys", "").await?;
         let suffix = if opts.return_pubkey { "/pubkey" } else { "" };
         let path = format!("/api/keymgmt/list/{}/{}{suffix}", opts.offset, opts.limit);
-        let v = self.req(Method::GET, &path, None, Some(token)).await?;
+        let v = self.req(Method::GET, &path, None, token.as_deref()).await?;
         key_page(&v, opts.offset)
     }
 
@@ -270,11 +274,13 @@ impl Hem {
     /// (hem-sdk-js `listKeysAll` is a generator; here the result is collected.)
     ///
     /// Required scope: `keymgmt:list`
-    pub async fn list_keys_all(&self, token: &str, return_pubkey: bool) -> Result<Vec<KeyEntry>> {
+    pub async fn list_keys_all<'a>(&self, token: impl Into<Token<'a>>, return_pubkey: bool) -> Result<Vec<KeyEntry>> {
+        let token = self.auto(token.into(), "list_keys_all", "").await?;
         let mut out = Vec::new();
         let mut offset = 0u32;
         loop {
-            let page = self.list_keys(token, ListOptions { offset, limit: PAGE_SIZE, return_pubkey }).await?;
+            let opts = ListOptions { offset, limit: PAGE_SIZE, return_pubkey };
+            let page = self.list_keys(token.as_deref(), opts).await?;
             out.extend(page.list);
             if page.listed == 0 {
                 return Ok(out);
@@ -294,7 +300,13 @@ impl Hem {
     /// 6 bytes, and only when `allow_keysearch` is on.
     ///
     /// Required scope: one of `keymgmt:search`, `keymgmt:list`, `auth:ext:pair`
-    pub async fn search_keys(&self, token: Option<&str>, pattern: &[u8], opts: SearchOptions) -> Result<KeyPage> {
+    pub async fn search_keys<'a>(
+        &self,
+        token: impl Into<Token<'a>>,
+        pattern: &[u8],
+        opts: SearchOptions,
+    ) -> Result<KeyPage> {
+        let token = self.auto(token.into(), "search_keys", "").await?;
         let b64 = to_b64(pattern);
         let descr = match opts.matching {
             Match::Prefix => format!("^{b64}"),
@@ -314,7 +326,7 @@ impl Hem {
         if opts.return_pubkey {
             body.insert("return_pubkey".into(), json!(true));
         }
-        let v = self.req(Method::POST, "/api/keymgmt/search", Some(&Value::Object(body)), token).await?;
+        let v = self.req(Method::POST, "/api/keymgmt/search", Some(&Value::Object(body)), token.as_deref()).await?;
         key_page(&v, opts.offset)
     }
 
@@ -324,17 +336,18 @@ impl Hem {
     /// `opts.offset` / `opts.limit` are ignored.
     ///
     /// Required scope: as `search_keys`
-    pub async fn search_keys_all(
+    pub async fn search_keys_all<'a>(
         &self,
-        token: Option<&str>,
+        token: impl Into<Token<'a>>,
         pattern: &[u8],
         opts: SearchOptions,
     ) -> Result<Vec<KeyEntry>> {
+        let token = self.auto(token.into(), "search_keys_all", "").await?;
         let mut out = Vec::new();
         let mut offset = 0u32;
         loop {
             let page = self
-                .search_keys(token, pattern, SearchOptions { offset, limit: PAGE_SIZE, ..opts.clone() })
+                .search_keys(token.as_deref(), pattern, SearchOptions { offset, limit: PAGE_SIZE, ..opts.clone() })
                 .await?;
             out.extend(page.list);
             if page.listed == 0 {

@@ -24,7 +24,8 @@ zeroize = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+# net / io-util: the mock device of the offline tests (src/mock.rs).
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "net", "io-util"] }
 # Live tests check the HEM's Ed25519 signatures independently, as an SSH server would.
 ed25519-dalek = "2"
 

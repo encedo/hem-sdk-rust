@@ -9,6 +9,7 @@ use crate::auth::{from_b64, to_b64};
 use crate::error::{HemError, Result};
 use crate::hem::Hem;
 use crate::limits::{CRYPTO_MSG, SIG_CTX};
+use crate::tokens::Token;
 
 /// Options for [`Hem::exdsa_sign`].
 #[derive(Clone, Debug)]
@@ -72,7 +73,13 @@ impl Hem {
     /// `data`: the message, 1..2048 bytes; for `ECDSA` the digest (20..64 B).
     ///
     /// Required scope: `keymgmt:use:<KID>`
-    pub async fn exdsa_sign(&self, token: &str, kid: &str, data: &[u8], opts: SignOptions) -> Result<Vec<u8>> {
+    pub async fn exdsa_sign<'a>(
+        &self,
+        token: impl Into<Token<'a>>,
+        kid: &str,
+        data: &[u8],
+        opts: SignOptions,
+    ) -> Result<Vec<u8>> {
         check_msg_size("exdsa_sign", data)?;
         let mut body = Map::new();
         body.insert("kid".into(), json!(kid));
@@ -84,7 +91,8 @@ impl Hem {
         if opts.det {
             body.insert("det".into(), json!(true));
         }
-        let v = self.req(Method::POST, "/api/crypto/exdsa/sign", Some(&Value::Object(body)), Some(token)).await?;
+        let token = self.auto(token.into(), "exdsa_sign", kid).await?;
+        let v = self.req(Method::POST, "/api/crypto/exdsa/sign", Some(&Value::Object(body)), token.as_deref()).await?;
         match v.get("sign").and_then(Value::as_str) {
             Some(s) if !s.is_empty() => from_b64(s),
             _ => Err(HemError::new("sign_error", "No sign in exdsa/sign response")),
@@ -99,9 +107,9 @@ impl Hem {
     /// `sig`: ECDSA `r || s` (exactly twice the curve size), EdDSA raw.
     ///
     /// Required scope: `keymgmt:use:<KID>`
-    pub async fn exdsa_verify(
+    pub async fn exdsa_verify<'a>(
         &self,
-        token: &str,
+        token: impl Into<Token<'a>>,
         kid: &str,
         data: &[u8],
         sig: &[u8],
@@ -116,7 +124,9 @@ impl Hem {
         if let Some(c) = &opts.ctx {
             body.insert("ctx".into(), json!(sig_ctx("exdsa_verify", c)?));
         }
-        let v = self.req(Method::POST, "/api/crypto/exdsa/verify", Some(&Value::Object(body)), Some(token)).await?;
+        let token = self.auto(token.into(), "exdsa_verify", kid).await?;
+        let v =
+            self.req(Method::POST, "/api/crypto/exdsa/verify", Some(&Value::Object(body)), token.as_deref()).await?;
         Ok(v.get("verified") == Some(&Value::Bool(true)))
     }
 }

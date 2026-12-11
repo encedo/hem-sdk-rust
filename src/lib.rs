@@ -23,6 +23,9 @@ mod hem;
 mod http;
 mod keys;
 mod limits;
+#[cfg(test)]
+mod mock;
+mod tokens;
 
 pub use auth::{jwt_parse, Scope};
 pub use broker::{Broker, DEFAULT_BROKER_URL};
@@ -30,6 +33,7 @@ pub use crypto::{SignOptions, VerifyOptions};
 pub use error::{HemError, Result};
 pub use hem::{AuthOptions, Hem, HemOptions, RemoteOptions, Uv};
 pub use keys::{CreateOptions, KeyEntry, KeyPage, ListOptions, Match, SearchOptions};
+pub use tokens::{required_scopes, Authorize, AuthorizeFuture, Token};
 
 /// Internals exposed for the cross-language vector tests only. Not a public API.
 #[doc(hidden)]
