@@ -93,6 +93,7 @@ src/crypto.rs   impl Hem: cryptography (exdsa sign / verify, ...)
 src/limits.rs   device limits, each with its API reference section
 src/tokens.rs   DEV-535: Token, Authorize, required_scopes (the machinery is in hem.rs)
 src/mock.rs     a mock HEM + broker for the offline tests (cfg(test))
+src/ext_auth.rs impl Hem: mobile authenticators (get_ext_auth_mac, test_ext_auth)
 src/broker.rs   Broker: api.encedo.com
 tests/vectors/  gen.mjs + recorded vectors (from hem-sdk-js)
 tests/*.rs      vector tests (offline), live tests (HEM_URL)
@@ -119,6 +120,8 @@ tests/*.rs      vector tests (offline), live tests (HEM_URL)
   `session`, `event_new`, `event_check`, `event_delete`, `wait_event`.
   A pending event is withdrawn on error, timeout or when the caller drops
   the future (no `onPending` / `onEvent` callbacks yet).
+- `get_ext_auth_mac`, `test_ext_auth`, `Broker::subscribers_test`
+  (2026-12-11): eight digits pushed to one paired phone, which shows them.
 - `RemoteOptions::ttl` (2026-12-11): `ttl=<s>` in `ctx`, 60..43200 s.
 - DEV-535 (2026-12-11): `Token`, `Authorize`, `required_scopes`; the boot
   check by `spk`; the 401 renewal; 403 on the challenge to the callback.

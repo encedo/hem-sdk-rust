@@ -3,6 +3,17 @@
 What a consumer (hem-ssh-agent takes this repo as a submodule) has to change,
 newest first. hem-sdk-js keeps the same file for the same purpose.
 
+## test_ext_auth (2026-12-11, hem-sdk-js 51eaaaa)
+
+Nothing breaks.
+
+- `Hem::test_ext_auth(token, pid, code)`: the broker pushes eight digits
+  (random when `code` is `None`) to one paired phone, which shows them -
+  `POST /notify/subscribers/test` (`Broker::subscribers_test`) with the MAC of
+  `Hem::get_ext_auth_mac` (new too), as the list / delete calls of hem-sdk-js.
+  `http_409`: pair the phone again; `bad_input`: the code is not eight digits.
+- What to do: nothing.
+
 ## authorize_remote ttl (2026-12-11, hem-sdk-js fa98b12)
 
 Nothing breaks unless `RemoteOptions` is built without `..Default::default()`.

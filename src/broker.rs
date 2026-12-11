@@ -49,6 +49,17 @@ impl Broker {
         }
     }
 
+    // -- Paired authenticators ---------------------------------------------------
+
+    /// Send one paired authenticator a test push carrying `mac.code` (eight
+    /// digits), which the app shows; `mac.pid` names the phone, the rest is
+    /// `Hem::get_ext_auth_mac`. `{ sent: true }` once FCM took it; `http_409`
+    /// when FCM no longer knows the phone (pair again), `http_429` for a second
+    /// test within a minute, `http_502` when FCM failed.
+    pub async fn subscribers_test(&self, mac: &Value) -> Result<Value> {
+        self.http.request(Method::POST, &format!("{}/notify/subscribers/test", self.url), Some(mac), None).await
+    }
+
     // -- Remote authorisation events -------------------------------------------
 
     /// Publish a device challenge as a push event: `{ eventid }`.

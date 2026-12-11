@@ -10,6 +10,7 @@ use serde_json::Value;
 /// `data`), `timeout`, `network`, `invalid_arg` (caught before any request),
 /// `bad_mode` (a key mode that does not fit the type), `auth_failed`,
 /// `auth_password_required`, `checkin_error`, `broker_error`, `sign_error`,
+/// `ext_register_error`, `bad_input` (a test code that is not eight digits),
 /// `bad_response`, `denied` (refused on the phone), `scope_widened` (a remote
 /// token holding more than was asked).
 ///

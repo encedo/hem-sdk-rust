@@ -19,6 +19,8 @@ hmac = "0.12"
 base64 = "0.22"
 thiserror = "2"
 zeroize = "1"
+# test_ext_auth's eight digits; the version ring already pulls in.
+getrandom = "0.2"
 # One TLS stack on every platform: rustls with the bundled Mozilla roots (as
 # encedo-authenticator). See docs/DESIGN.md.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
