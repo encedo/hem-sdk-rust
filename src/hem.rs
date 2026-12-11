@@ -12,7 +12,7 @@ use crate::auth::{check_token_ctx, derive_x25519, jwt_parse, now_unix, Challenge
 use crate::broker::{Broker, DEFAULT_BROKER_URL};
 use crate::error::{HemError, Result};
 use crate::http::Http;
-use crate::limits::{REMOTE_NOTE, TOKEN_CTX};
+use crate::limits::{REMOTE_NOTE, REMOTE_TTL_MAX, REMOTE_TTL_MIN, TOKEN_CTX};
 use crate::tokens::{required_scopes, Authorize, Token};
 
 /// DEV-535: a token is good for one device boot. Before a cached one is used
@@ -403,7 +403,8 @@ impl Hem {
     /// 4. poll `{broker}/notify/event/check/{eventid}` (202 pending, 200 done);
     /// 5. `POST /api/auth/ext/token { authreply }` - `{ token }`.
     ///
-    /// The token lifetime is the phone's answer. A refusal on the phone is
+    /// The token lifetime is the phone's answer; `opts.ttl` is where its
+    /// period choice starts. A refusal on the phone is
     /// `denied`; no answer within `poll_timeout` is `timeout`. Running out of
     /// time, an error, or dropping the future withdraws the event, so the phone
     /// stops showing a request nobody waits for. The phone may approve less
@@ -413,7 +414,7 @@ impl Hem {
     pub async fn authorize_remote(&self, scope: impl Into<Scope>, opts: RemoteOptions) -> Result<String> {
         let scope = scope.into();
         scope.check()?;
-        let ctx = remote_ctx(opts.ctx.as_deref(), opts.require)?;
+        let ctx = remote_ctx(opts.ctx.as_deref(), opts.require, opts.ttl)?;
         if let Some(n) = &opts.note {
             if n.is_empty() || n.len() > REMOTE_NOTE {
                 return Err(HemError::invalid_arg(format!(
@@ -526,6 +527,11 @@ pub struct RemoteOptions {
     pub require: Option<Uv>,
     /// 1..128 bytes of UTF-8 shown with the request on the phone.
     pub note: Option<String>,
+    /// How long the token should live, 60..43200 seconds, appended to `ctx`
+    /// (after `require`) as `ttl=<s>`: the authenticator app starts its period
+    /// choice there (15 min without it), the person may choose another. The
+    /// device has no field for it and cuts any token at 12 h.
+    pub ttl: Option<u32>,
     pub poll_interval: Duration,
     pub poll_timeout: Duration,
 }
@@ -536,19 +542,28 @@ impl Default for RemoteOptions {
             ctx: None,
             require: None,
             note: None,
+            ttl: None,
             poll_interval: Duration::from_secs(2),
             poll_timeout: Duration::from_secs(60),
         }
     }
 }
 
-/// hem-sdk-js `remoteCtx`: the caller's `ctx` plus `uv=..`, joined with ';'.
-fn remote_ctx(ctx: Option<&str>, require: Option<Uv>) -> Result<Option<String>> {
-    let mut parts: Vec<&str> = ctx.into_iter().filter(|c| !c.is_empty()).collect();
+/// hem-sdk-js `remoteCtx`: the caller's `ctx`, `uv=..` and `ttl=<s>`, joined with ';'.
+fn remote_ctx(ctx: Option<&str>, require: Option<Uv>, ttl: Option<u32>) -> Result<Option<String>> {
+    let mut parts: Vec<String> = ctx.into_iter().filter(|c| !c.is_empty()).map(str::to_owned).collect();
     match require {
-        Some(Uv::Bio) => parts.push("uv=bio"),
-        Some(Uv::Pin) => parts.push("uv=pin"),
+        Some(Uv::Bio) => parts.push("uv=bio".into()),
+        Some(Uv::Pin) => parts.push("uv=pin".into()),
         None => {}
+    }
+    if let Some(t) = ttl {
+        if !(REMOTE_TTL_MIN..=REMOTE_TTL_MAX).contains(&t) {
+            return Err(HemError::invalid_arg(format!(
+                "authorize_remote: ttl is a whole number of seconds, {REMOTE_TTL_MIN}..{REMOTE_TTL_MAX}"
+            )));
+        }
+        parts.push(format!("ttl={t}"));
     }
     let out = parts.join(";");
     if out.len() > TOKEN_CTX {
@@ -595,11 +610,24 @@ mod tests {
 
     #[test]
     fn remote_ctx_as_js() {
-        assert_eq!(remote_ctx(None, None).unwrap(), None);
-        assert_eq!(remote_ctx(Some("app"), None).unwrap().as_deref(), Some("app"));
-        assert_eq!(remote_ctx(None, Some(Uv::Bio)).unwrap().as_deref(), Some("uv=bio"));
-        assert_eq!(remote_ctx(Some("app"), Some(Uv::Pin)).unwrap().as_deref(), Some("app;uv=pin"));
-        assert_eq!(remote_ctx(Some(&"x".repeat(64)), Some(Uv::Bio)).unwrap_err().code, "invalid_arg");
+        assert_eq!(remote_ctx(None, None, None).unwrap(), None);
+        assert_eq!(remote_ctx(Some("app"), None, None).unwrap().as_deref(), Some("app"));
+        assert_eq!(remote_ctx(None, Some(Uv::Bio), None).unwrap().as_deref(), Some("uv=bio"));
+        assert_eq!(remote_ctx(Some("app"), Some(Uv::Pin), None).unwrap().as_deref(), Some("app;uv=pin"));
+        assert_eq!(remote_ctx(Some(&"x".repeat(64)), Some(Uv::Bio), None).unwrap_err().code, "invalid_arg");
+    }
+
+    // hem-sdk-js fa98b12: the period asked for goes in ctx as ttl=<s>, after the caller's ctx and uv.
+    #[test]
+    fn remote_ctx_ttl_as_js() {
+        assert_eq!(remote_ctx(None, None, Some(3600)).unwrap().as_deref(), Some("ttl=3600"));
+        assert_eq!(remote_ctx(Some("oidc"), Some(Uv::Pin), Some(900)).unwrap().as_deref(), Some("oidc;uv=pin;ttl=900"));
+        assert!(remote_ctx(None, None, Some(60)).is_ok() && remote_ctx(None, None, Some(43_200)).is_ok());
+        for bad in [0, 59, 43_201] {
+            assert_eq!(remote_ctx(None, None, Some(bad)).unwrap_err().code, "invalid_arg", "{bad}");
+        }
+        assert!(remote_ctx(Some(&"x".repeat(56)), None, Some(900)).is_ok(), "64 bytes");
+        assert_eq!(remote_ctx(Some(&"x".repeat(57)), None, Some(900)).unwrap_err().code, "invalid_arg", "65 bytes");
     }
 
     #[test]
@@ -630,5 +658,7 @@ mod tests {
         assert_eq!(hem.authorize_remote("keymgmt:list", long).await.unwrap_err().code, "invalid_arg");
         let empty = RemoteOptions { note: Some(String::new()), ..Default::default() };
         assert_eq!(hem.authorize_remote("keymgmt:list", empty).await.unwrap_err().code, "invalid_arg");
+        let ttl = RemoteOptions { ttl: Some(59), ..Default::default() };
+        assert_eq!(hem.authorize_remote("keymgmt:list", ttl).await.unwrap_err().code, "invalid_arg");
     }
 }

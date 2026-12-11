@@ -119,6 +119,7 @@ tests/*.rs      vector tests (offline), live tests (HEM_URL)
   `session`, `event_new`, `event_check`, `event_delete`, `wait_event`.
   A pending event is withdrawn on error, timeout or when the caller drops
   the future (no `onPending` / `onEvent` callbacks yet).
+- `RemoteOptions::ttl` (2026-12-11): `ttl=<s>` in `ctx`, 60..43200 s.
 - DEV-535 (2026-12-11): `Token`, `Authorize`, `required_scopes`; the boot
   check by `spk`; the 401 renewal; 403 on the challenge to the callback.
 - Methods are grouped in `impl Hem` blocks per file, as hem-sdk-js groups

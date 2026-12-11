@@ -13,3 +13,7 @@ pub(crate) const TOKEN_CTX: usize = 64;
 pub(crate) const REMOTE_NOTE: usize = 128;
 /// Paging stops here even if a device keeps answering (hem-sdk-js `0xffff`).
 pub(crate) const MAX_OFFSET: u32 = 0xffff;
+/// auth/ext/request: `ttl=<s>` in `ctx` (hem-sdk-js `authorizeRemote` `ttl`),
+/// 60 s .. 12 h; the module cuts any token at 12 h (DEV-519).
+pub(crate) const REMOTE_TTL_MIN: u32 = 60;
+pub(crate) const REMOTE_TTL_MAX: u32 = 43_200;

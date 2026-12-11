@@ -3,6 +3,17 @@
 What a consumer (hem-ssh-agent takes this repo as a submodule) has to change,
 newest first. hem-sdk-js keeps the same file for the same purpose.
 
+## authorize_remote ttl (2026-12-11, hem-sdk-js fa98b12)
+
+Nothing breaks unless `RemoteOptions` is built without `..Default::default()`.
+
+- `RemoteOptions::ttl: Option<u32>`: how long the token should live,
+  60..43200 s (else `invalid_arg`), sent as `ttl=<s>` in `ctx` after the
+  caller's `ctx` and `uv` - bound into the request, and back in the token. The
+  authenticator starts its period choice there (15 min without it); the person
+  may choose another. The 64-byte `ctx` limit counts it.
+- What to do: nothing; set `ttl` to offer a period.
+
 ## The SDK picks the token (2026-12-11, DEV-535)
 
 Breaking at compile time in one case; the behaviour of a token passed is
