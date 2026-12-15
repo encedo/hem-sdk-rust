@@ -1,6 +1,6 @@
 //! Cryptography (hem-sdk-js "Cryptography"). Every /api/crypto/* call needs a
 //! token with `keymgmt:use:<KID>` for the key it names. Data in and out is
-//! bytes; `msg` is at most 2048 bytes.
+//! bytes; `msg` is at most 2048 bytes. ML-DSA (FIPS 204) is here too.
 
 use reqwest::Method;
 use serde_json::{json, Map, Value};
@@ -43,6 +43,33 @@ impl Default for VerifyOptions {
     fn default() -> Self {
         Self { alg: "Ed25519".into(), ctx: None }
     }
+}
+
+/// Options for [`Hem::mldsa_sign`] and [`Hem::mldsa_verify`].
+#[derive(Clone, Debug, Default)]
+pub struct MldsaOptions {
+    /// FIPS 204 context, 1..255 bytes (none: the empty context). Not with
+    /// `ML-DSA-mu`.
+    pub ctx: Option<Vec<u8>>,
+    /// `ML-DSA` (the device's default when none: pure, `data` is the
+    /// message), `HashML-DSA-SHA256` / `-SHA384` / `-SHA512` (`data` is the
+    /// digest the caller made, 32 / 48 / 64 B) or `ML-DSA-mu` (`data` is the
+    /// 64-byte mu the caller computed; for messages over 2 KB).
+    pub mode: Option<String>,
+}
+
+fn mldsa_body(op: &str, kid: &str, data: &[u8], opts: &MldsaOptions) -> Result<Map<String, Value>> {
+    check_msg_size(op, data)?;
+    let mut body = Map::new();
+    body.insert("kid".into(), json!(kid));
+    body.insert("msg".into(), json!(to_b64(data)));
+    if let Some(c) = &opts.ctx {
+        body.insert("ctx".into(), json!(sig_ctx(op, c)?));
+    }
+    if let Some(m) = &opts.mode {
+        body.insert("mode".into(), json!(m));
+    }
+    Ok(body)
 }
 
 fn check_msg_size(op: &str, data: &[u8]) -> Result<()> {
@@ -131,6 +158,53 @@ impl Hem {
     }
 }
 
+impl Hem {
+    /// ML-DSA signature (FIPS 204) with a key made in the HEM: 2420 / 3309 /
+    /// 4627 bytes for ML-DSA-44 / 65 / 87. The device's signing engine is
+    /// serialised; a call may wait up to 30 s for it.
+    ///
+    /// `data`: the message, digest or mu, per [`MldsaOptions::mode`]; 1..2048 bytes.
+    ///
+    /// Required scope: `keymgmt:use:<KID>`
+    pub async fn mldsa_sign<'a>(
+        &self,
+        token: impl Into<Token<'a>>,
+        kid: &str,
+        data: &[u8],
+        opts: MldsaOptions,
+    ) -> Result<Vec<u8>> {
+        let body = mldsa_body("mldsa_sign", kid, data, &opts)?;
+        let token = self.auto(token.into(), "mldsa_sign", kid).await?;
+        let v =
+            self.req(Method::POST, "/api/crypto/pqc/mldsa/sign", Some(&Value::Object(body)), token.as_deref()).await?;
+        match v.get("sign").and_then(Value::as_str) {
+            Some(s) if !s.is_empty() => from_b64(s),
+            _ => Err(HemError::new("pqc_error", "No sign in mldsa/sign response")),
+        }
+    }
+
+    /// ML-DSA verification on the HEM, with a key pair or an imported public
+    /// key. Returns the device's verdict (false also for a signature of the
+    /// wrong size); any status other than 200 is an error.
+    ///
+    /// Required scope: `keymgmt:use:<KID>`
+    pub async fn mldsa_verify<'a>(
+        &self,
+        token: impl Into<Token<'a>>,
+        kid: &str,
+        data: &[u8],
+        sig: &[u8],
+        opts: MldsaOptions,
+    ) -> Result<bool> {
+        let mut body = mldsa_body("mldsa_verify", kid, data, &opts)?;
+        body.insert("sign".into(), json!(to_b64(sig)));
+        let token = self.auto(token.into(), "mldsa_verify", kid).await?;
+        let v =
+            self.req(Method::POST, "/api/crypto/pqc/mldsa/verify", Some(&Value::Object(body)), token.as_deref()).await?;
+        Ok(v.get("verified") == Some(&Value::Bool(true)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +222,26 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.code, "invalid_arg");
+    }
+
+    #[tokio::test]
+    async fn mldsa_refuses_a_long_message_or_a_bad_ctx_before_sending() {
+        let e = offline().mldsa_sign("t", "k", &[0u8; CRYPTO_MSG + 1], MldsaOptions::default()).await.unwrap_err();
+        assert_eq!(e.code, "invalid_arg");
+        for ctx in [vec![], vec![0u8; SIG_CTX + 1]] {
+            let opts = MldsaOptions { ctx: Some(ctx), ..Default::default() };
+            let e = offline().mldsa_verify("t", "k", b"m", &[0u8; 4], opts).await.unwrap_err();
+            assert_eq!(e.code, "invalid_arg");
+        }
+    }
+
+    #[test]
+    fn mldsa_body_carries_ctx_and_mode_only_when_given() {
+        let b = mldsa_body("mldsa_sign", "k", b"m", &MldsaOptions::default()).unwrap();
+        assert_eq!(Value::Object(b), json!({"kid": "k", "msg": "bQ=="}));
+        let opts = MldsaOptions { ctx: Some(b"c".to_vec()), mode: Some("ML-DSA".into()) };
+        let b = mldsa_body("mldsa_sign", "k", b"m", &opts).unwrap();
+        assert_eq!(Value::Object(b), json!({"kid": "k", "msg": "bQ==", "ctx": "Yw==", "mode": "ML-DSA"}));
     }
 
     #[tokio::test]

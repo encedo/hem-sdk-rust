@@ -5,7 +5,7 @@
 //!
 //! Without the variables every test returns at once, so `cargo test` stays offline.
 
-use hem_sdk::{
+use hem_sdk::{MldsaOptions, 
     jwt_parse, AuthOptions, CreateOptions, Hem, HemOptions, RemoteOptions, SearchOptions, SignOptions, Token, Uv,
     VerifyOptions,
 };
@@ -109,4 +109,52 @@ async fn ed25519_sign_and_verify() {
     let vk = ed25519_dalek::VerifyingKey::from_bytes(&pubkey).unwrap();
     let s = ed25519_dalek::Signature::from_bytes(&sig.try_into().unwrap());
     vk.verify_strict(&msg, &s).expect("signature verifies with ed25519-dalek");
+}
+
+#[tokio::test]
+async fn mldsa44_sign_and_verify() {
+    use ml_dsa::{EncodedVerifyingKey, MlDsa44, Signature, VerifyingKey};
+
+    let Some(hem) = device() else { return };
+    let Ok(password) = std::env::var("HEM_PASSWORD") else { return };
+
+    let tok = hem
+        .authorize_password(Some(&password), ["keymgmt:search", "keymgmt:gen"], AuthOptions::default())
+        .await
+        .unwrap();
+    let search = SearchOptions { key_type: Some("MLDSA44".into()), ..Default::default() };
+    let found = hem.search_keys_all(&tok, TEST_DESCR, search).await.unwrap();
+    let key = match found.into_iter().next() {
+        Some(k) => k,
+        None => {
+            let opts = CreateOptions { descr: Some(TEST_DESCR.to_vec()), ..Default::default() };
+            hem.create_key_pair(&tok, "hem-sdk-rust live test ML-DSA", "MLDSA44", opts).await.unwrap()
+        }
+    };
+    assert_eq!(key.key_type, "MLDSA44");
+
+    let use_tok = hem
+        .authorize_password(None, format!("keymgmt:use:{}", key.kid), AuthOptions::default())
+        .await
+        .unwrap();
+    let pubkey = hem.get_key_public_info(&use_tok, &key.kid).await.unwrap().pubkey.expect("public key");
+    assert_eq!(pubkey.len(), 1312);
+
+    // The context as OpenSSH's ssh-mldsa44-ed25519 passes it.
+    let ctx = b"COMPSIG-MLDSA44-Ed25519-SHA512".to_vec();
+    let msg = [0x5au8; 127];
+    let opts = MldsaOptions { ctx: Some(ctx.clone()), ..Default::default() };
+    let sig = hem.mldsa_sign(&use_tok, &key.kid, &msg, opts.clone()).await.unwrap();
+    assert_eq!(sig.len(), 2420);
+
+    // The device agrees; another context does not verify.
+    assert!(hem.mldsa_verify(&use_tok, &key.kid, &msg, &sig, opts).await.unwrap());
+    assert!(!hem.mldsa_verify(&use_tok, &key.kid, &msg, &sig, MldsaOptions::default()).await.unwrap());
+
+    // Independent check (RustCrypto ml-dsa).
+    let enc = EncodedVerifyingKey::<MlDsa44>::try_from(&pubkey[..]).unwrap();
+    let vk = VerifyingKey::<MlDsa44>::decode(&enc);
+    let s = Signature::<MlDsa44>::try_from(&sig[..]).unwrap();
+    assert!(vk.verify_with_context(&msg, &ctx, &s), "signature verifies with ml-dsa");
+    assert!(!vk.verify_with_context(&msg, b"other", &s));
 }

@@ -89,7 +89,7 @@ src/http.rs     the single HTTP entry point (device and broker)
 src/auth.rs     password -> X25519, eJWT, scope checks, token cache (no I/O)
 src/hem.rs      Hem: system + authorisation methods
 src/keys.rs     impl Hem: key management (create, get, list, search), KeyEntry, KeyPage
-src/crypto.rs   impl Hem: cryptography (exdsa sign / verify, ...)
+src/crypto.rs   impl Hem: cryptography (exdsa / mldsa sign and verify, ...)
 src/limits.rs   device limits, each with its API reference section
 src/tokens.rs   DEV-535: Token, Authorize, required_scopes (the machinery is in hem.rs)
 src/mock.rs     a mock HEM + broker for the offline tests (cfg(test))
@@ -123,6 +123,11 @@ tests/*.rs      vector tests (offline), live tests (HEM_URL)
 - `get_ext_auth_mac`, `test_ext_auth`, `Broker::subscribers_test`
   (2026-12-11): eight digits pushed to one paired phone, which shows them.
 - `RemoteOptions::ttl` (2026-12-11): `ttl=<s>` in `ctx`, 60..43200 s.
+- `mldsa_sign`, `mldsa_verify` (2026-12-16): ML-DSA (FIPS 204) with `ctx`
+  and `mode` (pure, HashML-DSA, external mu) as hem-sdk-js `mldsaSign` /
+  `mldsaVerify`; for hem-ssh-agent's composite ML-DSA keys (OpenSSH
+  `ssh-mldsa44-ed25519`). The live test checks the signature with RustCrypto
+  `ml-dsa`.
 - DEV-535 (2026-12-11): `Token`, `Authorize`, `required_scopes`; the boot
   check by `spk`; the 401 renewal; 403 on the challenge to the callback.
 - Methods are grouped in `impl Hem` blocks per file, as hem-sdk-js groups

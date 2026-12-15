@@ -30,7 +30,7 @@ mod tokens;
 
 pub use auth::{jwt_parse, Scope};
 pub use broker::{Broker, DEFAULT_BROKER_URL};
-pub use crypto::{SignOptions, VerifyOptions};
+pub use crypto::{MldsaOptions, SignOptions, VerifyOptions};
 pub use error::{HemError, Result};
 pub use ext_auth::ExtAuthTest;
 pub use hem::{AuthOptions, Hem, HemOptions, RemoteOptions, Uv};

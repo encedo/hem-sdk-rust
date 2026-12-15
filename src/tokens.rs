@@ -114,6 +114,8 @@ const REQUIRED_SCOPES: &[(&str, &[&str])] = &[
     ("search_keys_all", KEY_SEARCH),
     ("exdsa_sign", &[USE]),
     ("exdsa_verify", &[USE]),
+    ("mldsa_sign", &[USE]),
+    ("mldsa_verify", &[USE]),
 ];
 
 /// The scopes a method accepts, the one asked for first (hem-sdk-js
