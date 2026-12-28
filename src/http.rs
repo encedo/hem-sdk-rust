@@ -83,7 +83,7 @@ impl Http {
             if e.is_timeout() {
                 HemError::new("timeout", format!("{} {method} {url}: timeout", self.tag))
             } else {
-                HemError::new("network", format!("{} {method} {url}: {e}", self.tag))
+                HemError::network(format!("{} {method} {url}", self.tag), &e)
             }
         })?;
 
