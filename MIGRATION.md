@@ -3,6 +3,16 @@
 What a consumer (hem-ssh-agent takes this repo as a submodule) has to change,
 newest first. hem-sdk-js keeps the same file for the same purpose.
 
+## update_key (2027-01-01, hem-sdk-js updateKey)
+
+Nothing breaks.
+
+- `Hem::update_key(token, kid, UpdateOptions { label, descr })`: a key's new
+  label, description, or both (`POST /api/keymgmt/update`, `keymgmt:upd`). A
+  field left `None` is kept; an empty `descr` removes the description; with
+  neither, `invalid_arg`.
+- What to do: nothing.
+
 ## test_ext_auth (2026-12-11, hem-sdk-js 51eaaaa)
 
 Nothing breaks.

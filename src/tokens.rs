@@ -107,6 +107,7 @@ const REQUIRED_SCOPES: &[(&str, &[&str])] = &[
     ("get_ext_auth_mac", EXT_AUTH),
     ("test_ext_auth", EXT_AUTH),
     ("create_key_pair", &["keymgmt:gen"]),
+    ("update_key", &["keymgmt:upd"]),
     ("get_key_public_info", &["keymgmt:get", "keymgmt:gen", USE]),
     ("list_keys", &["keymgmt:list"]),
     ("list_keys_all", &["keymgmt:list"]),

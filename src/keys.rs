@@ -1,5 +1,5 @@
 //! Key management (hem-sdk-js "Key Management": createKeyPair,
-//! getKeyPublicInfo, listKeys, searchKeys and the `*All` walks).
+//! updateKey, getKeyPublicInfo, listKeys, searchKeys and the `*All` walks).
 //!
 //! Field rules (API 1.3): a label is 1..64 printable ASCII characters; a
 //! description is a byte field of up to 128 bytes, carried as base64 - the SDK
@@ -159,6 +159,15 @@ pub struct CreateOptions {
     pub return_pubkey: bool,
 }
 
+/// What [`Hem::update_key`] changes; a field left `None` is kept.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateOptions {
+    /// The new label; a label cannot be removed.
+    pub label: Option<String>,
+    /// The new description, up to 128 bytes; empty bytes remove it.
+    pub descr: Option<Vec<u8>>,
+}
+
 /// Options for [`Hem::list_keys`].
 #[derive(Clone, Debug)]
 pub struct ListOptions {
@@ -240,6 +249,30 @@ impl Hem {
         }
         let v = self.req(Method::POST, "/api/keymgmt/create", Some(&Value::Object(body)), token.as_deref()).await?;
         key_entry(&v)
+    }
+
+    /// Change a key's label, its description, or both (hem-sdk-js
+    /// `updateKey`). System records (TLS key and certificate, EPA attestation
+    /// key) are read-only: 409. A paired phone's record takes a new label, but
+    /// its description cannot change: 409.
+    ///
+    /// Required scope: `keymgmt:upd`
+    pub async fn update_key<'a>(&self, token: impl Into<Token<'a>>, kid: &str, opts: UpdateOptions) -> Result<()> {
+        check_kid("update_key", kid)?;
+        let mut body = Map::new();
+        body.insert("kid".into(), json!(kid));
+        if let Some(l) = &opts.label {
+            body.insert("label".into(), json!(l));
+        }
+        if let Some(d) = &opts.descr {
+            body.insert("descr".into(), json!(to_b64(d))); // "" removes it on the device
+        }
+        if body.len() == 1 {
+            return Err(HemError::invalid_arg("update_key: nothing to change - give a label, a description, or both"));
+        }
+        let token = self.auto(token.into(), "update_key", kid).await?;
+        self.req(Method::POST, "/api/keymgmt/update", Some(&Value::Object(body)), token.as_deref()).await?;
+        Ok(())
     }
 
     /// One key's metadata and public part (`GET /api/keymgmt/get/<kid>`). No
@@ -386,6 +419,31 @@ mod tests {
     fn page_defaults_follow_the_list() {
         let p = key_page(&json!({ "list": [{ "type": "AES256" }] }), 7).unwrap();
         assert_eq!((p.offset, p.total, p.listed, p.deleted, p.invalid), (7, 1, 1, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn update_sends_only_what_changes() {
+        let mock = crate::mock::Mock::start().await;
+        let hem = mock.hem(None);
+        let kid = "00112233445566778899aabbccddeeff";
+        let sent = |label: Option<&str>, descr: Option<&[u8]>| UpdateOptions {
+            label: label.map(str::to_owned),
+            descr: descr.map(<[u8]>::to_vec),
+        };
+        for (opts, body) in [
+            (sent(Some("new"), None), json!({ "kid": kid, "label": "new" })),
+            (sent(None, Some(b"hello")), json!({ "kid": kid, "descr": "aGVsbG8=" })),
+            (sent(Some("new"), Some(b"")), json!({ "kid": kid, "label": "new", "descr": "" })), // removed
+        ] {
+            hem.update_key("t", kid, opts).await.unwrap();
+            let last = mock.log().pop().unwrap();
+            assert_eq!((last.method.as_str(), last.path.as_str()), ("POST", "/api/keymgmt/update"));
+            assert_eq!((last.auth.as_deref(), last.body), (Some("Bearer t"), body));
+        }
+        let asked = mock.log().len();
+        assert_eq!(hem.update_key("t", kid, sent(None, None)).await.unwrap_err().code, "invalid_arg");
+        assert_eq!(hem.update_key("t", "0011", sent(Some("x"), None)).await.unwrap_err().code, "invalid_arg");
+        assert_eq!(mock.log().len(), asked, "refused before any request");
     }
 
     #[test]

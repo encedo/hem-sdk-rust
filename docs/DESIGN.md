@@ -122,6 +122,7 @@ tests/*.rs      vector tests (offline), live tests (HEM_URL)
   the future (no `onPending` / `onEvent` callbacks yet).
 - `get_ext_auth_mac`, `test_ext_auth`, `Broker::subscribers_test`
   (2026-12-11): eight digits pushed to one paired phone, which shows them.
+- `update_key` (2027-01-01): the label and the description of a key.
 - `RemoteOptions::ttl` (2026-12-11): `ttl=<s>` in `ctx`, 60..43200 s.
 - `mldsa_sign`, `mldsa_verify` (2026-12-16): ML-DSA (FIPS 204) with `ctx`
   and `mode` (pure, HashML-DSA, external mu) as hem-sdk-js `mldsaSign` /

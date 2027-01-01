@@ -180,6 +180,7 @@ fn handle(st: &State, method: &str, path: &str, auth: Option<&str>, body: &Value
     let needs_token = path.starts_with("/api/system/config")
         || path.starts_with("/api/keymgmt/list")
         || path.starts_with("/api/keymgmt/get")
+        || path == "/api/keymgmt/update"
         || path == "/api/auth/ext/mac";
     if needs_token && token.is_none() {
         return (401, json!({ "error": "no token" }));
@@ -203,6 +204,11 @@ fn handle(st: &State, method: &str, path: &str, auth: Option<&str>, body: &Value
         ("GET", p) if p.starts_with("/api/keymgmt/get/") => {
             (200, json!({ "label": "k", "type": "ATT,PKEY,ExDSA,ED25519", "pubkey": to_b64(&[1u8; 32]) }))
         }
+        // 400 for neither field (API 1.3), otherwise an empty answer.
+        ("POST", "/api/keymgmt/update") if body.get("label").is_none() && body.get("descr").is_none() => {
+            (400, json!({ "error": "nothing to change" }))
+        }
+        ("POST", "/api/keymgmt/update") => (200, Value::Null),
         ("POST", "/api/auth/ext/mac") => (200, json!({ "nonce": "NONCE", "mac": "MAC", "eid": st.eid })),
         ("POST", "/brk/notify/session") => (200, json!({ "epk": format!("EPK-{}", st.eid), "paired": true })),
         ("POST", "/brk/notify/subscribers/test") if body["pid"] == "GONE" => (409, json!({ "e": "token" })),
